@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>被験者抽出テスト（プロトタイプ）</title>
+  <style>
+    /* 後でフェーズ3（デザイン）でここを不気味＆おしゃれに改造します */
+    body {
+      font-family: monospace, sans-serif;
+      background-color: #111;
+      color: #e0e0e0;
+      max-width: 700px;
+      margin: 40px auto;
+      padding: 20px;
+      line-height: 1.7;
+    }
+    .screen { display: none; }
+    .active { display: block; }
+    .log-box {
+      border: 1px solid #444;
+      background-color: #1a1a1a;
+      padding: 16px;
+      margin: 20px 0;
+      white-space: pre-wrap;
+    }
+    input[type="text"] {
+      padding: 8px;
+      font-size: 16px;
+      background: #222;
+      color: #fff;
+      border: 1px solid #666;
+    }
+    button {
+      padding: 8px 16px;
+      font-size: 16px;
+      cursor: pointer;
+      background: #333;
+      color: #fff;
+      border: 1px solid #888;
+    }
+    button:hover { background: #555; }
+    .error { color: #ff5555; margin-top: 8px; min-height: 1.2em; }
+    .hint { color: #aaa; font-size: 0.9em; margin-top: 12px; }
+  </style>
+</head>
+<body>
+
+  <!-- タイトル画面 -->
+  <div id="screen-title" class="screen active">
+    <h1>被験者抽出テスト（Archives）</h1>
+    <div class="log-box">過去の適性試験アーカイブを閲覧・復元するための端末です。</div>
+    <button onclick="startGame()">閲覧を開始する（START）</button>
+  </div>
+
+  <!-- 問題画面（第1問〜第3問で共通利用） -->
+  <div id="screen-game" class="screen">
+    <h2 id="stage-title"></h2>
+    <div id="stage-log" class="log-box"></div>
+    <div>
+      <input type="text" id="answer-input" placeholder="答えを入力..." />
+      <button onclick="checkAnswer()">送信</button>
+    </div>
+    <div id="error-msg" class="error"></div>
+    <div id="hint-area" class="hint">
+      <button onclick="showHint()" style="font-size: 12px; padding: 4px 8px;">ヒントを見る</button>
+      <p id="hint-text" style="display: none;"></p>
+    </div>
+  </div>
+
+  <!-- エンディング画面 -->
+  <div id="screen-end" class="screen">
+    <h2>【最終同期：完了】</h2>
+    <div id="end-log" class="log-box"></div>
+    <button onclick="location.reload()">最初からやり直す</button>
+  </div>
+
+  <script>
+    // ==================================================
+    // ★ 後で謎解きやセリフを変えるときは、基本ここだけ編集！
+    // ==================================================
+    const GAME_DATA = {
+      intro: "ログID：2024-1103-A\n記録者：研究員K\n\n適格な被験者の抽出が難航している。\n本日も「試験用サイト」を偽装して公開し、観察を続ける。\n\n",
+      q1: {
+        title: "第1層：過去ログの解読",
+        answer: "にげろ",
+        hint: "「た」の文字をすべて抜いて、残った文字を後ろから読んでみましょう。"
+      },
+      q2: {
+        title: "第2層：自動観察システム",
+        answer: "103",
+        hint: "No.101とNo.102の発言は、それぞれのデータと照らし合わせると矛盾（嘘）があります。"
+      },
+      q3: {
+        title: "第3層：最終認証",
+        // 答えは現在時刻（HHMM）をプログラムが自動判定します
+        hint: "あなたが今使っているスマホ・PCの画面の隅にある「今の時刻（24時間表記・4桁）」を入力してください。（例：13時05分 → 1305）"
+      }
+    };
+
+    // ==================================================
+    // 裏でプレイヤーの行動を記録する変数
+    // ==================================================
+    let currentStage = 0;
+    let startTime = null;      // STARTを押した時刻
+    let q1StartTime = null;    // 第1問の開始時刻
+    let q1Seconds = 0;         // 第1問にかかった秒数
+    let q1Mistakes = 0;        // 第1問で間違えた回数
+    const isMobile = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
+    const deviceLabel = isMobile ? "Mobile（縦画面）" : "PC（画面幅広）";
+
+    // 時刻を「HH:MM」や「YYYY-MM-DD」に整える便利関数
+    function pad(num) { return String(num).padStart(2, "0"); }
+    function getNowHHMM() {
+      const d = new Date();
+      return pad(d.getHours()) + pad(d.getMinutes());
+    }
+
+    // 画面を切り替える関数
+    function showScreen(id) {
+      document.querySelectorAll(".screen").forEach(el => el.classList.remove("active"));
+      document.getElementById(id).classList.add("active");
+    }
+
+    // ゲーム開始
+    function startGame() {
+      startTime = new Date();
+      q1StartTime = new Date();
+      currentStage = 1;
+      renderStage();
+      showScreen("screen-game");
+    }
+
+    // 各ステージの文章を表示
+    function renderStage() {
+      document.getElementById("answer-input").value = "";
+      document.getElementById("error-msg").textContent = "";
+      document.getElementById("hint-text").style.display = "none";
+
+      if (currentStage === 1) {
+        document.getElementById("stage-title").textContent = GAME_DATA.q1.title;
+        document.getElementById("stage-log").textContent =
+          GAME_DATA.intro +
+          "【過去ログ：被験者 No.084 のテスト結果】\n" +
+          "以下の通信記録からノイズ文字「た」をすべて取り除き、\n" +
+          "残った文字を逆から読んでひらがな3文字で入力せよ。\n\n" +
+          "た ろ た た げ た に た";
+        document.getElementById("hint-text").textContent = GAME_DATA.q1.hint;
+      }
+      else if (currentStage === 2) {
+        const y = startTime.getFullYear();
+        const m = pad(startTime.getMonth() + 1);
+        const d = pad(startTime.getDate());
+        const hh = pad(startTime.getHours());
+        const mm = pad(startTime.getMinutes());
+
+        document.getElementById("stage-title").textContent = GAME_DATA.q2.title;
+        document.getElementById("stage-log").textContent =
+          `ログID：${y}-${m}${d}-B\n記録者：自動観察システム\n\n` +
+          "第1層（警告：にげろ）を突破した本日の対象3名の記録を示す。\n" +
+          "3名の説明のうち、記述に矛盾（嘘）がない「ただ1人の対象ナンバー（3桁）」を入力せよ。\n\n" +
+          "・No.101（所要 14秒 / 誤答 0回 / 端末：PC）\n" +
+          "  「No.102は、PCでここを見ている」\n\n" +
+          "・No.102（所要 38秒 / 誤答 1回 / 端末：Mobile）\n" +
+          "  「No.101の所要時間は、私より長い」\n\n" +
+          `・No.103（所要 ${q1Seconds}秒 / 誤答 ${q1Mistakes}回 / 端末：${deviceLabel}）\n` +
+          `  「システムは今、${hh}:${mm} に開始された私のデータを見ている」`;
+        document.getElementById("hint-text").textContent = GAME_DATA.q2.hint;
+      }
+      else if (currentStage === 3) {
+        const now = new Date();
+        const timeStr = `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
+
+        document.getElementById("stage-title").textContent = GAME_DATA.q3.title;
+        document.getElementById("stage-log").textContent =
+          `ログID：${timeStr} - LIVE\n記録者：研究員K（直接介入）\n\n` +
+          "素晴らしい。消去法で見抜いた通り、本物の対象は「あなた」だ。\n" +
+          "自分の行動ログを目にしてもなお、あなたはこの画面を閉じなかった。\n\n" +
+          "最後の認証を行う。答えは、すでに「この画面の外」にある。\n" +
+          "今、この瞬間の「現実の針」が指す 4つの数字 を刻め。";
+        document.getElementById("hint-text").textContent = GAME_DATA.q3.hint;
+      }
+    }
+
+    // ヒント表示
+    function showHint() {
+      document.getElementById("hint-text").style.display = "block";
+    }
+
+    // 正誤判定
+    function checkAnswer() {
+      const input = document.getElementById("answer-input").value.trim();
+      const err = document.getElementById("error-msg");
+
+      if (currentStage === 1) {
+        if (input === GAME_DATA.q1.answer) {
+          q1Seconds = Math.max(1, Math.round((new Date() - q1StartTime) / 1000));
+          currentStage = 2;
+          renderStage();
+        } else {
+          q1Mistakes++;
+          err.textContent = "認証失敗。入力が正しくありません。";
+        }
+      }
+      else if (currentStage === 2) {
+        if (input === GAME_DATA.q2.answer) {
+          currentStage = 3;
+          renderStage();
+        } else {
+          err.textContent = "認証失敗。記述に矛盾のない番号（3桁）を入力してください。";
+        }
+      }
+      else if (currentStage === 3) {
+        // 現在時刻（±1分まで許容）で判定
+        const now = new Date();
+        const validTimes = [
+          getNowHHMM(),
+          pad(new Date(now.getTime() - 60000).getHours()) + pad(new Date(now.getTime() - 60000).getMinutes()),
+          pad(new Date(now.getTime() + 60000).getHours()) + pad(new Date(now.getTime() + 60000).getMinutes())
+        ];
+        if (validTimes.includes(input)) {
+          showEnding();
+        } else {
+          err.textContent = "認証失敗。現在の時刻（4桁）と一致しません。";
+        }
+      }
+    }
+
+    // エンディング表示
+    function showEnding() {
+      const now = new Date();
+      const nowFull = `${now.getFullYear()}/${pad(now.getMonth()+1)}/${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}`;
+      document.getElementById("end-log").textContent =
+        "…………確認した。\n" +
+        "あなたはやはり、こちらの観察記録をのぞき見ている。\n\n" +
+        "それでもこの画面を閉じず、ゲームをやめずに最後まで入力したのは――\n" +
+        "この研究に「同意」しているからに違いない。\n\n" +
+        "素晴らしい被験者候補だ。\n" +
+        "これ以上のテストは不要だろう。\n\n" +
+        "それでは、今すぐ迎えに行こう。\n\n" +
+        `--------------------------------\n接続確認：${nowFull}\n対象識別：No.103（承認済み）`;
+      showScreen("screen-end");
+    }
+  </script>
+</body>
+</html>
